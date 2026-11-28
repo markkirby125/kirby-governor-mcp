@@ -1056,7 +1056,7 @@ describe("judge failover through the verify handler", { skip: process.platform =
     execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
     // zcode is off, so the chain is reasonix (fails with a reason), then codex (answers).
     await fs.writeFile(path.join(stubDir, "reasonix"), "#!/bin/sh\ncat >/dev/null\necho 'reasonix stub: no tools allowed' >&2\nexit 1\n", { mode: 0o755 });
-    await fs.writeFile(path.join(stubDir, "codex"), "#!/bin/sh\ncat >/dev/null\necho 'All axes verified.'\necho 'VERDICT: PASS'\n", { mode: 0o755 });
+    await fs.writeFile(path.join(stubDir, "codex"), `#!/bin/sh\nprintf '%s\\n' "$*" > ${JSON.stringify(path.join(stubDir, "codex.args"))}\ncat >/dev/null\necho 'All axes verified.'\necho 'VERDICT: PASS'\n`, { mode: 0o755 });
     transport = new StdioClientTransport({
       command: "node",
       args: [SERVER_DIST],
@@ -1105,6 +1105,7 @@ describe("judge failover through the verify handler", { skip: process.platform =
     assert.equal(entry.verdict, "PASS");
     assert.equal(entry.judge_cli, "codex-cli");
     assert.match(entry.judge_attempts, /reasonix-cli exited 1 with empty output.*no tools allowed/s);
+    assert.equal((await fs.readFile(path.join(stubDir, "codex.args"), "utf8")).trim(), "exec --skip-git-repo-check -");
   });
 });
 

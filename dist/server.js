@@ -815,7 +815,7 @@ export class KirbyGovernorServer {
                 // Measured 2026-11-22: 167 s on a 22 KB diff, so the 120 s chain default timed out on real payloads.
                 timeoutMs: 300_000
             },
-            { family: "codex", name: "codex-cli", cmd: "codex", args: ["exec", "-"], deliver: "stdin" },
+            { family: "codex", name: "codex-cli", cmd: "codex", args: ["exec", "--skip-git-repo-check", "-"], deliver: "stdin" },
             { family: "claude", name: "claude-cli", cmd: "claude", args: ["-p", "-"], deliver: "stdin" }
         ];
         const ordered = [
