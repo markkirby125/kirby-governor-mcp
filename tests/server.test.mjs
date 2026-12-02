@@ -1054,9 +1054,11 @@ describe("judge failover through the verify handler", { skip: process.platform =
     await fs.writeFile(path.join(repo, "app.ts"), "export const v = 1;\n", "utf8");
     execFileSync("git", ["add", "app.ts"], { cwd: repo });
     execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
-    // zcode is off, so the chain is reasonix (fails with a reason), then codex (answers).
+    // zcode is off, so the chain is reasonix (fails with a reason), then claude (answers).
+    // Place a codex stub on PATH too and prove codex-cli is never invoked.
     await fs.writeFile(path.join(stubDir, "reasonix"), "#!/bin/sh\ncat >/dev/null\necho 'reasonix stub: no tools allowed' >&2\nexit 1\n", { mode: 0o755 });
-    await fs.writeFile(path.join(stubDir, "codex"), `#!/bin/sh\nprintf '%s\\n' "$*" > ${JSON.stringify(path.join(stubDir, "codex.args"))}\ncat >/dev/null\necho 'All axes verified.'\necho 'VERDICT: PASS'\n`, { mode: 0o755 });
+    await fs.writeFile(path.join(stubDir, "codex"), `#!/bin/sh\necho invoked > ${JSON.stringify(path.join(stubDir, "codex.invoked"))}\necho 'VERDICT: PASS'\n`, { mode: 0o755 });
+    await fs.writeFile(path.join(stubDir, "claude"), `#!/bin/sh\nprintf '%s\\n' "$*" > ${JSON.stringify(path.join(stubDir, "claude.args"))}\ncat >/dev/null\necho 'All axes verified.'\necho 'VERDICT: PASS'\n`, { mode: 0o755 });
     transport = new StdioClientTransport({
       command: "node",
       args: [SERVER_DIST],
@@ -1098,14 +1100,15 @@ describe("judge failover through the verify handler", { skip: process.platform =
     await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
 
     const res = await client.callTool({ name: "verify_adversarial_diff", arguments: { contract_id: "chain-v1", primary_agent_family: "claude" } });
-    assert.match(res.content[0].text, /OUTSIDE JUDGE: codex-cli/);
+    assert.match(res.content[0].text, /OUTSIDE JUDGE: claude-cli/);
 
     const saved = JSON.parse(await fs.readFile(path.join(repo, ".governor", "contracts", "chain-v1.json"), "utf8"));
     const entry = saved.history.at(-1);
     assert.equal(entry.verdict, "PASS");
-    assert.equal(entry.judge_cli, "codex-cli");
+    assert.equal(entry.judge_cli, "claude-cli");
     assert.match(entry.judge_attempts, /reasonix-cli exited 1 with empty output.*no tools allowed/s);
-    assert.equal((await fs.readFile(path.join(stubDir, "codex.args"), "utf8")).trim(), "exec --skip-git-repo-check -");
+    assert.equal(existsSync(path.join(stubDir, "codex.invoked")), false, "codex-cli must not be invoked even when on PATH");
+    assert.equal((await fs.readFile(path.join(stubDir, "claude.args"), "utf8")).trim(), "-p -");
   });
 });
 
@@ -1124,7 +1127,7 @@ describe("client timeout while every judge fails", { skip: process.platform === 
     execFileSync("git", ["add", "app.ts"], { cwd: repo });
     execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
     // Each judge fails after 0.5 s, so the whole chain outlasts the 300 ms client timeout below.
-    for (const name of ["reasonix", "codex", "claude"]) {
+    for (const name of ["reasonix", "claude"]) {
       await fs.writeFile(path.join(stubDir, name), `#!/bin/sh\ncat >/dev/null\nsleep 0.5\necho '${name} stub: gave up' >&2\nexit 1\n`, { mode: 0o755 });
     }
     const transport = new StdioClientTransport({

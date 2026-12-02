@@ -921,7 +921,6 @@ export class KirbyGovernorServer {
         deliver: "stdin",
         timeoutMs: reasonixTimeoutMs
       },
-      { family: "codex", name: "codex-cli", cmd: "codex", args: ["exec", "--skip-git-repo-check", "-"], deliver: "stdin", timeoutMs: defaultJudgeTimeoutMs },
       { family: "claude", name: "claude-cli", cmd: "claude", args: ["-p", "-"], deliver: "stdin", timeoutMs: defaultJudgeTimeoutMs }
     ];
 
@@ -940,7 +939,7 @@ export class KirbyGovernorServer {
     }
 
     if (available.length === 0) {
-      throw new Error("No supported external judge CLI (zcode, reasonix, codex, claude) found in PATH.");
+      throw new Error("No supported external judge CLI (zcode, reasonix, claude) found in PATH.");
     }
     return available;
   }
