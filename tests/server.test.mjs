@@ -1254,3 +1254,116 @@ describe("contract lock while a verify call is running", { skip: process.platfor
     assert.equal(existsSync(lockPath), false, "the lock is released when the call ends");
   });
 });
+
+describe("judge dump logs and total timeout budget", () => {
+  let repo;
+  let stubDir;
+  let client;
+
+  before(async () => {
+    repo = await fs.mkdtemp(path.join(os.tmpdir(), "kirby-dump-log-"));
+    stubDir = await fs.mkdtemp(path.join(os.tmpdir(), "kirby-dump-stubs-"));
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "app.ts"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+    const slowStub = `#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 5000);\n`;
+    for (const name of ["zcode", "reasonix"]) {
+      const p = path.join(stubDir, name);
+      await fs.writeFile(p, slowStub, { mode: 0o755 });
+    }
+
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.KIRBY_GOVERNOR_JUDGE_CMD;
+    const transport = new StdioClientTransport({
+      command: "node",
+      args: [SERVER_DIST],
+      env: {
+        ...cleanEnv,
+        KIRBY_GOVERNOR_REPO_ROOT: repo,
+        KIRBY_GOVERNOR_TOTAL_TIMEOUT_MS: "1200",
+        KIRBY_GOVERNOR_ZCODE_TIMEOUT_MS: "5000",
+        KIRBY_GOVERNOR_REASONIX_TIMEOUT_MS: "5000",
+        PATH: `${stubDir}${path.delimiter}${process.env.PATH}`
+      }
+    });
+    client = new Client({ name: "dump-log-test", version: "1.0.0" }, { capabilities: {} });
+    await client.connect(transport);
+  });
+
+  after(async () => {
+    if (client) await client.close();
+    if (repo) await fs.rm(repo, { recursive: true, force: true });
+    if (stubDir) await fs.rm(stubDir, { recursive: true, force: true });
+  });
+
+  test("enforces total wall-clock budget and writes live JSONL dump log", async () => {
+    await client.callTool({
+      name: "compile_execution_contract",
+      arguments: {
+        contract_id: "budget-v1",
+        task_type: "outcome_driven",
+        raw_task: "Budget and dump log test",
+        altitude: { ultimate_outcome: "Always finish before MCP client deadline", decisions_enabled: ["Inspect dump log on timeout"] },
+        depth: {
+          unasked_expert_actions: ["Flush JSONL events per judge", "Cap remaining budget"],
+          raw_data_sources: ["app.ts"],
+          expert_methods_and_tools: ["stub judges", "node test runner"],
+          unreasonable_target: "Return JUDGE_UNAVAILABLE with dump log path within budget"
+        },
+        empirical_gate: { proof_command: "node -v" }
+      }
+    });
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+
+    const started = Date.now();
+    const callPromise = client.callTool({
+      name: "verify_adversarial_diff",
+      arguments: { contract_id: "budget-v1", primary_agent_family: "gemini" }
+    });
+
+    // Poll mid-flight to verify live JSONL streaming before the call finishes.
+    const logsDir = path.join(repo, ".governor", "logs");
+    let sawMidFlightEvents = false;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      try {
+        const files = (await fs.readdir(logsDir)).filter((f) => f.startsWith("judge-") && f.endsWith(".jsonl"));
+        if (files.length > 0) {
+          const raw = await fs.readFile(path.join(logsDir, files[0]), "utf8");
+          if (raw.includes('"chain_start"') && raw.includes('"judge_start"') && !raw.includes('"chain_end"')) {
+            sawMidFlightEvents = true;
+            break;
+          }
+        }
+      } catch {
+        // Directory not created yet
+      }
+    }
+
+    const res = await callPromise;
+    const elapsed = Date.now() - started;
+
+    assert.equal(sawMidFlightEvents, true, "expected chain_start and judge_start to flush to JSONL mid-flight");
+    assert.equal(res.isError, true);
+    const text = res.content[0].text;
+    assert.match(text, /JUDGE_UNAVAILABLE/);
+    assert.match(text, /Dump log:/);
+    assert.ok(elapsed < 2800, `expected total 1200ms budget to cap 5000ms judges well under 2.8s, took ${elapsed}ms`);
+
+    const files = (await fs.readdir(logsDir)).filter((f) => f.startsWith("judge-") && f.endsWith(".jsonl"));
+    assert.equal(files.length, 1);
+    const lines = (await fs.readFile(path.join(logsDir, files[0]), "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const events = lines.map((l) => l.event);
+    assert.ok(events.includes("chain_start"));
+    assert.ok(events.includes("judge_start"));
+    assert.ok(events.includes("judge_end"));
+    assert.ok(events.includes("chain_end"));
+  });
+});

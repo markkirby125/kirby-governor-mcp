@@ -135,6 +135,7 @@ export type JudgeAttemptOutcome = {
  * because a killed judge may have printed a truncated answer. Otherwise any stdout is accepted.
  */
 export declare function classifyJudgeResult(judge: JudgeCandidate, res: ExecResult): JudgeAttemptOutcome;
+export declare function parsePositiveMs(envName: string, fallbackMs: number, minMs?: number, maxMs?: number): number;
 export declare class KirbyGovernorServer {
     private server;
     private activeLocks;
