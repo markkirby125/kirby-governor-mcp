@@ -132,9 +132,16 @@ export type JudgeAttemptOutcome = {
 };
 /**
  * Decides whether one finished judge run counts. A timeout is rejected even with partial stdout,
- * because a killed judge may have printed a truncated answer. Otherwise any stdout is accepted.
+ * because a killed judge may have printed a truncated answer. Non-zero exits are rejected unless
+ * stdout explicitly ends with a VERDICT line, so CLI/rate-limit errors fail over instead of burning a cycle.
  */
 export declare function classifyJudgeResult(judge: JudgeCandidate, res: ExecResult): JudgeAttemptOutcome;
+/**
+ * Builds a capped, secret-redacted remediation section from the most recent prior REJECT
+ * review (ignoring REJECTs superseded by a later PASS) wrapped in untrusted-data sentinels
+ * so cycle 2+ judges verify previously reported issues without trusting quoted diff text.
+ */
+export declare function buildPriorFindingsSection(history: ContractRecord["history"], startSentinel?: string, endSentinel?: string): string[];
 export declare function parsePositiveMs(envName: string, fallbackMs: number, minMs?: number, maxMs?: number): number;
 export declare class KirbyGovernorServer {
     private server;

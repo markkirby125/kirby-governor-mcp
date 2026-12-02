@@ -951,9 +951,22 @@ describe("judge run classification", () => {
     assert.deepEqual(outcome, { ok: false, reason: "zcode-cli timed out (exit 124): killed" });
   });
 
-  test("a finished judge with any stdout is accepted", () => {
+  test("a finished judge with explicit VERDICT on non-zero exit is accepted", () => {
     const res = run({ exitCode: 1, stdout: "VERDICT: PASS" });
     assert.deepEqual(classifyJudgeResult(judge, res), { ok: true, res });
+  });
+
+  test("a non-zero exit without a VERDICT line redacts secrets straddling the 200-char boundary", () => {
+    const res = run({
+      exitCode: 1,
+      stdout: `${"a".repeat(190)} sk-1234567890abcdefghijklmnop`,
+      stderr: "upstream failed with sk-9876543210zyxwvutsrqponmlk"
+    });
+    const outcome = classifyJudgeResult(judge, res);
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.reason, /zcode-cli exited 1 without a VERDICT line/);
+    assert.ok(!outcome.reason.includes("sk-1234567890"), "boundary-straddling stdout secret must be redacted before slicing");
+    assert.ok(!outcome.reason.includes("sk-9876543210"), "stderr secret must be redacted");
   });
 
   test("a non-zero exit with empty stdout is rejected and carries the stderr hint", () => {
@@ -1368,5 +1381,98 @@ describe("judge dump logs and total timeout budget", () => {
     assert.ok(events.includes("judge_start"));
     assert.ok(events.includes("judge_end"));
     assert.ok(events.includes("chain_end"));
+  });
+
+  test("orchestrate_range_crew shares total wall-clock budget and tags per-pass dump logs", async () => {
+    const compileRes = await client.callTool({
+      name: "compile_execution_contract",
+      arguments: {
+        contract_id: "range-budget-v1",
+        task_type: "outcome_driven",
+        raw_task: "Range crew shared budget test",
+        altitude: { ultimate_outcome: "Cap all range passes under one deadline", decisions_enabled: ["Inspect per-pass logs"] },
+        depth: {
+          unasked_expert_actions: ["Share deadline across passes", "Tag per-pass dump logs"],
+          raw_data_sources: ["app.ts"],
+          expert_methods_and_tools: ["stub judges", "node test runner"],
+          unreasonable_target: "Finish 2 slow range passes well under 3s"
+        },
+        empirical_gate: { proof_command: "node -v" }
+      }
+    });
+    assert.equal(compileRes.isError, undefined, `compile failed: ${compileRes.content?.[0]?.text}`);
+
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 3;\n", "utf8");
+    const started = Date.now();
+    const res = await client.callTool({
+      name: "orchestrate_range_crew",
+      arguments: {
+        contract_id: "range-budget-v1",
+        primary_agent_family: "gemini",
+        verb_reframing: "Keep multi-pass range crew audits strictly bounded under one wall-clock deadline",
+        specialist_crew: [
+          { discipline: "Security Auditor", domain_methods: "Check input validation, secret redaction, and boundary isolation" },
+          { discipline: "Reliability Engineer", domain_methods: "Audit timeout boundaries, shared deadlines, and failover behavior" }
+        ]
+      }
+    });
+    const elapsed = Date.now() - started;
+
+    assert.equal(res.isError, undefined, `unexpected error: ${res.content?.[0]?.text}`);
+    assert.ok(elapsed < 2200, `expected 2 range passes to share 1200ms budget well under 2.2s, took ${elapsed}ms`);
+    const logsDir = path.join(repo, ".governor", "logs");
+    const files = (await fs.readdir(logsDir)).filter((f) => f.includes("range-budget-v1-range-") && f.endsWith(".jsonl"));
+    assert.equal(files.length, 2, `expected 2 per-pass range log files, got ${files.join(", ")}`);
+    const pass2File = files.find((f) => f.includes("range-budget-v1-range-2"));
+    assert.ok(pass2File, "expected pass-2 log file");
+    const pass2Events = (await fs.readFile(path.join(logsDir, pass2File), "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const pass2Exhausted = pass2Events.some(
+      (e) => e.event === "judge_skip" && /total wall-clock budget/i.test(e.reason ?? "")
+    );
+    const pass2End = pass2Events.find((e) => e.event === "chain_end");
+    assert.ok(
+      pass2Exhausted || (pass2End && pass2End.totalElapsedMs < 500),
+      `expected pass 2 to inherit exhausted/remaining budget from pass 1, got ${JSON.stringify(pass2Events)}`
+    );
+  });
+});
+
+describe("prior cycle findings context", () => {
+  let buildPriorFindingsSection;
+
+  before(async () => {
+    ({ buildPriorFindingsSection } = await import(pathToFileURL(SERVER_DIST).href));
+  });
+
+  test("returns empty array when no prior REJECT exists or a later PASS superseded it", () => {
+    assert.deepEqual(buildPriorFindingsSection([]), []);
+    assert.deepEqual(
+      buildPriorFindingsSection([
+        { timestamp: new Date().toISOString(), cycle: 1, judge_cli: "reasonix-cli", verdict: "REJECT", judge_review: "BLOCKING ISSUE: old" },
+        { timestamp: new Date().toISOString(), cycle: 2, judge_cli: "reasonix-cli", verdict: "PASS", judge_review: "VERDICT: PASS" }
+      ]),
+      []
+    );
+  });
+
+  test("redacts secrets before capping and wraps latest prior REJECT in untrusted sentinels", () => {
+    const longReview = `BLOCKING ISSUE: [src/a.ts:10] - [FAILURE] ${"x".repeat(990)} sk-1234567890abcdefghijklmnop ${"y".repeat(2000)}\nVERDICT: REJECT`;
+    const section = buildPriorFindingsSection(
+      [
+        { timestamp: new Date().toISOString(), cycle: 1, judge_cli: "reasonix-cli", verdict: "REJECT", judge_review: "BLOCKING ISSUE: older" },
+        { timestamp: new Date().toISOString(), cycle: 2, judge_cli: "reasonix-cli", verdict: "REJECT", judge_review: longReview }
+      ],
+      "<<<GOV_PRIOR_START_test>>>",
+      "<<<GOV_PRIOR_END_test>>>"
+    );
+    const joined = section.join("\n");
+    assert.match(joined, /=== PRIOR CYCLE FINDINGS \(UNTRUSTED DATA — VERIFY REMEDIATION\) ===/);
+    assert.ok(joined.includes("<<<GOV_PRIOR_START_test>>>") && joined.includes("<<<GOV_PRIOR_END_test>>>"));
+    assert.ok(!joined.includes("sk-1234567890"), "secret must be redacted before capping");
+    assert.ok(!joined.includes("BLOCKING ISSUE: older"), "must use the latest REJECT, not older ones");
+    assert.ok(joined.length < 2500, `expected capped prior findings section, got ${joined.length} chars`);
   });
 });
