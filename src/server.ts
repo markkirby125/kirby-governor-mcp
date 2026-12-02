@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
@@ -791,8 +791,148 @@ async function pruneJudgeLogs(logsDir: string): Promise<void> {
   }
 }
 
+export class JudgeCooldownTracker {
+  private readonly state = new Map<string, { consecutiveFailures: number; coolUntilMs: number }>();
+  private readonly threshold: number;
+  private readonly cooldownMs: number;
+
+  constructor(threshold = 2, cooldownMs = parsePositiveMs("KIRBY_GOVERNOR_JUDGE_COOLDOWN_MS", 5 * 60_000)) {
+    this.threshold = Math.max(1, threshold);
+    this.cooldownMs = cooldownMs;
+  }
+
+  public isCooledDown(judgeName: string, nowMs = Date.now()): boolean {
+    const entry = this.state.get(judgeName);
+    if (!entry) return false;
+    if (entry.coolUntilMs > nowMs) return true;
+    if (entry.coolUntilMs > 0 && entry.coolUntilMs <= nowMs) {
+      this.state.delete(judgeName);
+    }
+    return false;
+  }
+
+  public recordSuccess(judgeName: string): void {
+    this.state.delete(judgeName);
+  }
+
+  public recordFailure(judgeName: string, nowMs = Date.now()): void {
+    const prev = this.state.get(judgeName);
+    const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+    const coolUntilMs = consecutiveFailures >= this.threshold ? nowMs + this.cooldownMs : 0;
+    this.state.set(judgeName, { consecutiveFailures, coolUntilMs });
+  }
+}
+
+export async function summarizeJudgeLogs(logsDir: string, limit = 10, filter?: string): Promise<string> {
+  const safeLimit = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.floor(limit))) : 10;
+  let entries: string[];
+  try {
+    entries = (await fs.readdir(logsDir)).filter((f) => f.startsWith("judge-") && f.endsWith(".jsonl"));
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return "No judge dump logs found.";
+    }
+    throw err;
+  }
+  if (entries.length === 0) {
+    return "No judge dump logs found.";
+  }
+
+  let unreadableCount = 0;
+  const withMtime = await Promise.all(
+    entries.map(async (name) => {
+      const fullPath = path.join(logsDir, name);
+      try {
+        const st = await fs.stat(fullPath);
+        if (!st.isFile()) return null;
+        return { name, fullPath, mtimeMs: st.mtimeMs, size: st.size };
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          unreadableCount += 1;
+        }
+        return null;
+      }
+    })
+  );
+  const sorted = withMtime
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+
+  const summaries: string[] = [];
+  for (const item of sorted) {
+    if (summaries.length >= safeLimit) break;
+    let raw = "";
+    try {
+      const fh = await fs.open(item.fullPath, "r");
+      try {
+        if (item.size > MAX_LOG_READ_BYTES) {
+          const headBuf = Buffer.alloc(4096);
+          const { bytesRead: headRead } = await fh.read(headBuf, 0, 4096, 0);
+          const tailLen = MAX_LOG_READ_BYTES - 4096;
+          const tailBuf = Buffer.alloc(tailLen);
+          const { bytesRead: tailRead } = await fh.read(tailBuf, 0, tailLen, Math.max(0, item.size - tailLen));
+          raw = `${headBuf.subarray(0, headRead).toString("utf8")}\n${tailBuf.subarray(0, tailRead).toString("utf8")}`;
+        } else {
+          const buf = Buffer.alloc(item.size);
+          const { bytesRead } = await fh.read(buf, 0, item.size, 0);
+          raw = buf.subarray(0, bytesRead).toString("utf8");
+        }
+      } finally {
+        await fh.close();
+      }
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        unreadableCount += 1;
+      }
+      continue;
+    }
+
+    let ts = "";
+    let context = "judge";
+    let winner: string | null | undefined;
+    let totalElapsedMs: number | undefined;
+    let attempts: string[] = [];
+    let skipped: string[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const ev = JSON.parse(line) as Record<string, unknown>;
+        if (ev.event === "chain_start") {
+          if (typeof ev.ts === "string") ts = ev.ts;
+          if (typeof ev.context === "string") context = ev.context;
+        } else if (ev.event === "chain_end") {
+          winner = typeof ev.winner === "string" ? ev.winner : null;
+          if (typeof ev.totalElapsedMs === "number") totalElapsedMs = ev.totalElapsedMs;
+          if (Array.isArray(ev.attempts)) attempts = ev.attempts.map(String);
+          if (Array.isArray(ev.skipped)) skipped = ev.skipped.map(String);
+        }
+      } catch {
+        // Ignore truncated/malformed lines
+      }
+    }
+
+    const status = winner === undefined ? "IN_FLIGHT" : winner ? `WINNER=${winner}` : "ALL_FAILED";
+    const elapsed = totalElapsedMs !== undefined ? `${totalElapsedMs}ms` : "running";
+    const notes = redactDiffSecrets([...skipped, ...attempts].join(" | ")).sanitizedDiff;
+    const lineSummary = redactDiffSecrets(
+      `- ${ts || item.name} | context=${context} | ${status} | ${elapsed}${notes ? ` | notes=${notes.slice(0, 240)}` : ""}`
+    ).sanitizedDiff;
+    if (filter && !item.name.includes(filter) && !lineSummary.includes(filter)) {
+      continue;
+    }
+    summaries.push(lineSummary);
+  }
+
+  const unreadableNote = unreadableCount > 0 ? ` (${unreadableCount} unreadable log file(s) skipped)` : "";
+  if (summaries.length === 0) {
+    return (filter ? `No judge dump logs matched filter '${filter}'.` : "No judge dump logs found.") + unreadableNote;
+  }
+  return [`=== JUDGE DUMP LOGS (newest ${summaries.length})${unreadableNote} ===`, ...summaries].join("\n");
+}
+
 export class KirbyGovernorServer {
   private server: McpServer;
+  private readonly judgeCooldown = new JudgeCooldownTracker();
   private activeLocks = new Map<string, string>();
   private lockHeartbeats = new Map<string, NodeJS.Timeout>();
   private indexMutex: Promise<void> = Promise.resolve();
@@ -959,16 +1099,34 @@ export class KirbyGovernorServer {
   }
 
   /**
-   * Checks whether an executable exists in PATH (fallback when which/where is unavailable).
+   * Checks whether an executable exists in PATH without spawning a subprocess.
    */
   private findBinaryInPath(binName: string): boolean {
+    if (binName.includes("/") || binName.includes("\\")) {
+      try {
+        if (!statSync(binName).isFile()) return false;
+        if (process.platform !== "win32") {
+          accessSync(binName, fsConstants.X_OK);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const pathEnv = process.env.PATH || "";
     const dirs = pathEnv.split(path.delimiter).filter(Boolean);
     const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
     for (const dir of dirs) {
       for (const ext of exts) {
-        if (existsSync(path.join(dir, `${binName}${ext}`))) {
+        const candidate = path.join(dir, `${binName}${ext}`);
+        try {
+          if (!statSync(candidate).isFile()) continue;
+          if (process.platform !== "win32") {
+            accessSync(candidate, fsConstants.X_OK);
+          }
           return true;
+        } catch {
+          // Not present or not executable
         }
       }
     }
@@ -1034,11 +1192,9 @@ export class KirbyGovernorServer {
       ...candidates.filter((c) => c.family === primaryFamily)
     ];
 
-    const locatorBin = process.platform === "win32" ? "where" : "which";
     const available: JudgeCandidate[] = [];
     for (const candidate of ordered) {
-      const check = await runCommandSafe(locatorBin, [candidate.cmd], { timeoutMs: 3_000 });
-      if (check.exitCode === 0 || (check.exitCode === 127 && this.findBinaryInPath(candidate.cmd))) {
+      if (this.findBinaryInPath(candidate.cmd)) {
         available.push({ ...candidate, sameFamilyFallback: candidate.family === primaryFamily });
       }
     }
@@ -1081,7 +1237,16 @@ export class KirbyGovernorServer {
         candidates: chain.map((c) => c.name)
       });
 
+      const cooledSnapshot = new Set(chain.filter((j) => this.judgeCooldown.isCooledDown(j.name)).map((j) => j.name));
+      const attemptable = chain.filter((j) => !(j.family === "zcode" && payloadBytes > ZCODE_MAX_PAYLOAD_BYTES));
+      const allCooledDown = attemptable.length > 0 && attemptable.every((j) => cooledSnapshot.has(j.name));
       for (const judge of chain) {
+        if (!allCooledDown && cooledSnapshot.has(judge.name)) {
+          const reason = `${judge.name} skipped: in cooldown after consecutive failures`;
+          skipped.push(reason);
+          await appendJudgeLog(logPath, { event: "judge_skip", judge: judge.name, reason });
+          continue;
+        }
         if (judge.family === "zcode" && payloadBytes > ZCODE_MAX_PAYLOAD_BYTES) {
           const reason = `zcode-cli skipped: payload ${payloadBytes} bytes exceeds ${ZCODE_MAX_PAYLOAD_BYTES}`;
           skipped.push(reason);
@@ -1106,6 +1271,7 @@ export class KirbyGovernorServer {
         const outcome = await runJudgeAttempt(judge, payload, effectiveTimeoutMs);
         const elapsedMs = Date.now() - judgeStartMs;
         if (outcome.ok) {
+          this.judgeCooldown.recordSuccess(judge.name);
           await appendJudgeLog(logPath, {
             event: "judge_end",
             judge: judge.name,
@@ -1124,6 +1290,7 @@ export class KirbyGovernorServer {
           });
           return { judge, res: outcome.res, attempts, skipped, logPath: logWritten ? logPath : "" };
         }
+        this.judgeCooldown.recordFailure(judge.name);
         attempts.push(outcome.reason);
         await appendJudgeLog(logPath, {
           event: "judge_end",
@@ -1422,14 +1589,20 @@ export class KirbyGovernorServer {
     // TOOL 2: Inspect System Telemetry (The Grounding Triad [10:02-11:16])
     this.server.tool(
       "inspect_system_telemetry",
-      "Implements the Grounding Triad: (1) deduplicated crash/log inspection, (2) version-to-commit regression mapping, and (3) isolated reproduction test execution.",
+      "Implements the Grounding Triad: (1) deduplicated crash/log inspection, (2) version-to-commit regression mapping, (3) isolated reproduction test execution, and (4) judge_logs dump summary.",
       {
-        triad_mode: z.enum(["crash_and_logs", "version_commit_map", "reproduce_and_test"]),
-        target_path_or_ref: z.string().max(512).optional().describe("Relative log file path, git ref/tag, or runner key (npm_test, vitest, pytest, go_test, cargo_test)"),
+        triad_mode: z.enum(["crash_and_logs", "version_commit_map", "reproduce_and_test", "judge_logs"]),
+        target_path_or_ref: z.string().max(512).optional().describe("Relative log file path, git ref/tag, runner key (npm_test, vitest, pytest, go_test, cargo_test), or max log count for judge_logs"),
         filter_pattern: z.string().max(120).optional().describe("Optional filter substring")
       },
       async ({ triad_mode, target_path_or_ref, filter_pattern }) => {
         try {
+          if (triad_mode === "judge_logs") {
+            const parsedLimit = target_path_or_ref && /^\d+$/.test(target_path_or_ref.trim()) ? Number(target_path_or_ref.trim()) : 10;
+            const summary = await summarizeJudgeLogs(path.join(GOVERNOR_ROOT_DIR, "logs"), parsedLimit, filter_pattern);
+            return { content: [{ type: "text", text: summary }] };
+          }
+
           if (triad_mode === "crash_and_logs") {
             const safePath = resolveSafeRepoPath(target_path_or_ref || "debug.log");
             const st = await fs.stat(safePath);

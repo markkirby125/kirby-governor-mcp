@@ -145,8 +145,19 @@ export declare function classifyJudgeResult(judge: JudgeCandidate, res: ExecResu
  */
 export declare function buildPriorFindingsSection(history: ContractRecord["history"], startSentinel?: string, endSentinel?: string): string[];
 export declare function parsePositiveMs(envName: string, fallbackMs: number, minMs?: number, maxMs?: number): number;
+export declare class JudgeCooldownTracker {
+    private readonly state;
+    private readonly threshold;
+    private readonly cooldownMs;
+    constructor(threshold?: number, cooldownMs?: number);
+    isCooledDown(judgeName: string, nowMs?: number): boolean;
+    recordSuccess(judgeName: string): void;
+    recordFailure(judgeName: string, nowMs?: number): void;
+}
+export declare function summarizeJudgeLogs(logsDir: string, limit?: number, filter?: string): Promise<string>;
 export declare class KirbyGovernorServer {
     private server;
+    private readonly judgeCooldown;
     private activeLocks;
     private lockHeartbeats;
     private indexMutex;
@@ -157,7 +168,7 @@ export declare class KirbyGovernorServer {
     private saveContractAtomically;
     private loadContract;
     /**
-     * Checks whether an executable exists in PATH (fallback when which/where is unavailable).
+     * Checks whether an executable exists in PATH without spawning a subprocess.
      */
     private findBinaryInPath;
     /**

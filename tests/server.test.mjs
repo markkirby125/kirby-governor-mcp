@@ -1639,3 +1639,140 @@ process.stdin.on("end", () => {
     }
   });
 });
+
+describe("judge cooldown tracker and judge_logs telemetry", () => {
+  let JudgeCooldownTracker;
+  let summarizeJudgeLogs;
+
+  before(async () => {
+    ({ JudgeCooldownTracker, summarizeJudgeLogs } = await import(pathToFileURL(SERVER_DIST).href));
+  });
+
+  test("cools down a judge after 2 consecutive failures, expires after cooldownMs, and resets on success", () => {
+    const tracker = new JudgeCooldownTracker(2, 10_000);
+    assert.equal(tracker.isCooledDown("zcode-cli", 1_000), false);
+    tracker.recordFailure("zcode-cli", 1_000);
+    assert.equal(tracker.isCooledDown("zcode-cli", 1_000), false);
+    tracker.recordFailure("zcode-cli", 2_000);
+    assert.equal(tracker.isCooledDown("zcode-cli", 5_000), true);
+    assert.equal(tracker.isCooledDown("zcode-cli", 12_001), false);
+    tracker.recordFailure("zcode-cli", 20_000);
+    tracker.recordFailure("zcode-cli", 21_000);
+    assert.equal(tracker.isCooledDown("zcode-cli", 22_000), true);
+    tracker.recordSuccess("zcode-cli");
+    assert.equal(tracker.isCooledDown("zcode-cli", 22_000), false);
+  });
+
+  test("summarizeJudgeLogs formats newest runs, handles IN_FLIGHT, filters, and redacts secrets", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "kirby-judge-logs-summary-"));
+    try {
+      const fakeKey = ["sk", "1234567890abcdefghijklmnop"].join("-");
+      const log1 = path.join(tmp, "judge-1000-1-aaa-ctx1.jsonl");
+      const log2 = path.join(tmp, "judge-2000-1-bbb-ctx2.jsonl");
+      await fs.writeFile(
+        log1,
+        [
+          JSON.stringify({ ts: "2026-12-02T10:00:00Z", event: "chain_start", context: "ctx1" }),
+          JSON.stringify({
+            ts: "2026-12-02T10:00:05Z",
+            event: "chain_end",
+            winner: "claude-cli",
+            totalElapsedMs: 5000,
+            attempts: [`${"x".repeat(230)} ${fakeKey}`],
+            skipped: []
+          })
+        ].join("\n") + "\n",
+        "utf8"
+      );
+      const bigLog = path.join(tmp, "judge-3000-1-ccc-big.jsonl");
+      const padLine = JSON.stringify({ ts: "2026-12-02T12:00:00Z", event: "judge_start", pad: "p".repeat(1000) }) + "\n";
+      await fs.writeFile(
+        bigLog,
+        JSON.stringify({ ts: "2026-12-02T12:00:00Z", event: "chain_start", context: "big" }) +
+          "\n" +
+          padLine.repeat(300) +
+          JSON.stringify({ ts: "2026-12-02T12:00:09Z", event: "chain_end", winner: "reasonix-cli", totalElapsedMs: 9000, attempts: [], skipped: [] }) +
+          "\n",
+        "utf8"
+      );
+      await fs.writeFile(
+        log2,
+        JSON.stringify({ ts: "2026-12-02T11:00:00Z", event: "chain_start", context: "ctx2" }) + "\n",
+        "utf8"
+      );
+
+      const all = await summarizeJudgeLogs(tmp, 10);
+      assert.match(all, /=== JUDGE DUMP LOGS \(newest 3\) ===/);
+      assert.match(all, /context=ctx1 \| WINNER=claude-cli \| 5000ms/);
+      assert.match(all, /context=big \| WINNER=reasonix-cli \| 9000ms/, "large log head+tail read must recover both chain_start and chain_end");
+      assert.match(all, /context=ctx2 \| IN_FLIGHT \| running/);
+      assert.ok(!all.includes("sk-1234"), "boundary-straddling secrets in log notes must be redacted before slicing");
+      assert.match(all, /\[REDACTED/, "redaction marker must appear in notes");
+
+      const filtered = await summarizeJudgeLogs(tmp, 10, "ctx1");
+      assert.match(filtered, /context=ctx1/);
+      assert.ok(!filtered.includes("context=ctx2"));
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("selectOutsideJudgeChain needs no which binary and runJudgeChain skips cooled-down judges with judge_skip log", async () => {
+    const { KirbyGovernorServer } = await import(pathToFileURL(SERVER_DIST).href);
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "kirby-cooldown-e2e-"));
+    const stubDir = path.join(tmp, "stubs");
+    const prevPath = process.env.PATH;
+    const prevZcode = process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+    try {
+      await fs.mkdir(stubDir, { recursive: true });
+      const zcodeCallsFile = path.join(tmp, "zcode.calls");
+      await fs.writeFile(
+        path.join(stubDir, "zcode"),
+        `#!${process.execPath}\nconst fs = require("fs"); fs.appendFileSync(${JSON.stringify(zcodeCallsFile)}, "1\\n"); process.exit(1);\n`,
+        { mode: 0o755 }
+      );
+      await fs.writeFile(
+        path.join(stubDir, "reasonix"),
+        `#!${process.execPath}\nprocess.stdout.write("VERDICT: PASS\\n");\n`,
+        { mode: 0o755 }
+      );
+      // PATH contains ONLY stubDir — no `which` binary exists on PATH.
+      process.env.PATH = stubDir;
+      process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = "1";
+
+      const srv = new KirbyGovernorServer();
+      const chain = await srv.selectOutsideJudgeChain("gemini");
+      assert.deepEqual(
+        chain.map((c) => c.name),
+        ["zcode-cli", "reasonix-cli"]
+      );
+
+      // Calls 1 and 2 fail zcode -> puts zcode-cli in cooldown.
+      const r1 = await srv.runJudgeChain(chain, "diff", 5_000, "cd-1");
+      assert.equal(r1.judge?.name, "reasonix-cli");
+      const r2 = await srv.runJudgeChain(chain, "diff", 5_000, "cd-2");
+      assert.equal(r2.judge?.name, "reasonix-cli");
+      // Call 3 must skip zcode-cli due to cooldown without invoking it again and log judge_skip.
+      const r3 = await srv.runJudgeChain(chain, "diff", 5_000, "cd-3");
+      assert.equal(r3.judge?.name, "reasonix-cli");
+      assert.ok(r3.skipped.some((s) => s.includes("zcode-cli skipped: in cooldown")));
+      const r3Log = await fs.readFile(r3.logPath, "utf8");
+      assert.match(r3Log, /"event":"judge_skip"/);
+      assert.match(r3Log, /zcode-cli skipped: in cooldown/);
+      const zcodeCalls = (await fs.readFile(zcodeCallsFile, "utf8")).trim().split("\n").filter(Boolean);
+      assert.equal(zcodeCalls.length, 2, "zcode must not be invoked on call 3 while in cooldown");
+
+      // When ALL attemptable judges are cooled down, fallback must still invoke them.
+      srv.judgeCooldown.recordFailure("reasonix-cli");
+      srv.judgeCooldown.recordFailure("reasonix-cli");
+      const r4 = await srv.runJudgeChain(chain, "diff", 5_000, "cd-4");
+      assert.equal(r4.judge?.name, "reasonix-cli", "all-cooled fallback must still invoke judges");
+      assert.equal(r4.skipped.length, 0, "all-cooled fallback must not skip cooled judges");
+    } finally {
+      process.env.PATH = prevPath;
+      if (prevZcode === undefined) delete process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+      else process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = prevZcode;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
