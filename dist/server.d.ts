@@ -8,7 +8,7 @@ export type AgentFamily = (typeof AGENT_FAMILIES)[number];
  * including equals-attached forms (--eval=..., -e=..., --require=...) without over-blocking legitimate
  * flags like 'go test -race', 'go test -run', 'pytest -ra', or 'node --check'.
  */
-export declare function findBlockedProofArg(proofArgs: string[]): string | undefined;
+export declare function findBlockedProofArg(proofArgs: string[], proofCmd?: string): string | undefined;
 /**
  * Returns what to spawn for a proof_command binary, or undefined if it is not allowed.
  * Bare runner names pass through. The three repo-local venv names resolve to an absolute path under
@@ -130,6 +130,8 @@ export type JudgeAttemptOutcome = {
     ok: false;
     reason: string;
 };
+export declare function normalizeVerdictLine(line: string): string;
+export declare function isPassingVerdict(output: string): boolean;
 /**
  * Decides whether one finished judge run counts. A timeout is rejected even with partial stdout,
  * because a killed judge may have printed a truncated answer. Non-zero exits are rejected unless
