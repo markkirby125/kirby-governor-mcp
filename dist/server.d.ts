@@ -172,7 +172,7 @@ export declare class KirbyGovernorServer {
      */
     private findBinaryInPath;
     /**
-     * Builds the ordered judge chain: zcode first, reasonix (deepseek-flash) as failover, then codex and claude.
+     * Builds the ordered judge chain: zcode first, reasonix (deepseek-flash) as failover, then claude.
      * Candidates from a DIFFERENT model family than the primary agent come before same-family ones [08:01].
      * Reversible switch: set KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE=0 to exclude zcode-cli.
      */

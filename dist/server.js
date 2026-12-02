@@ -164,6 +164,23 @@ const SECRET_REDACTION_PATTERNS = [
         regex: /\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})\b/g
     },
     {
+        name: "BEARER_TOKEN",
+        regex: /\b(Bearer[ \t]+[A-Za-z0-9._~+/=|-]{16,})/gi
+    },
+    {
+        name: "DATABASE_URL_SECRET",
+        // RFC 3986 userinfo: '/' in passwords must be percent-encoded (%2F) so host:port/path?x=a@b is not over-redacted.
+        regex: /\b((?:postgres(?:ql)?|mysql[2x]?|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|clickhouse)(?:\+[a-z0-9_]+)?:\/\/[^:\s/]*:[^\s/"`]+@)/gi
+    },
+    {
+        name: "STRIPE_LIVE_KEY",
+        regex: /\b((?:sk|rk)_live_[A-Za-z0-9]{16,})\b/g
+    },
+    {
+        name: "SENDGRID_KEY",
+        regex: /\b(SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})\b/g
+    },
+    {
         name: "SLACK_TOKEN",
         regex: /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/g
     },
@@ -1070,7 +1087,7 @@ export class KirbyGovernorServer {
         return false;
     }
     /**
-     * Builds the ordered judge chain: zcode first, reasonix (deepseek-flash) as failover, then codex and claude.
+     * Builds the ordered judge chain: zcode first, reasonix (deepseek-flash) as failover, then claude.
      * Candidates from a DIFFERENT model family than the primary agent come before same-family ones [08:01].
      * Reversible switch: set KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE=0 to exclude zcode-cli.
      */

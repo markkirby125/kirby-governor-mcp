@@ -14,7 +14,7 @@ if (!existsSync(SERVER_DIST)) {
   throw new Error(`Build artifact missing at ${SERVER_DIST}. Run 'npm run build' before executing tests.`);
 }
 
-describe("kirby-governor-mcp v2.2.0 End-to-End Integration & Hardening Suite", () => {
+describe("kirby-governor-mcp v2.3.0 End-to-End Integration & Hardening Suite", () => {
   let tmpRepo;
   let tmpHarness;
   let mockJudgeScript;
@@ -1774,5 +1774,37 @@ describe("judge cooldown tracker and judge_logs telemetry", () => {
       else process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = prevZcode;
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  test("redactDiffSecrets redacts Bearer tokens, DB credential URLs, Stripe live keys, and SendGrid keys", async () => {
+    const { redactDiffSecrets } = await import(pathToFileURL(SERVER_DIST).href);
+    const tok = `${"tok".repeat(6)}123456`;
+    const bearerBare = `Authorization: Bearer ${tok}`;
+    const bearerLower = `authorization: bearer ${tok}`;
+    const bearerJson = `headers: { "Authorization": "Bearer ${tok}" }`;
+    const dbUrl = `${"postgres"}://${"admin"}:${"P@ss'w0rdSecret"}@db.internal:5432/app`;
+    const azureDbUrl = `${"postgresql"}://${"admin@myserver"}:${"AzUr3Sec99"}@myserver.postgres.database.azure.com:5432/app`;
+    const redisPassOnly = `${"redis"}://:${"r3d1sSecret"}@cache.internal:6379/0`;
+    const pgDriverUrl = `${"postgresql+psycopg2"}://${"admin"}:${"drvSecret99"}@db.internal/app`;
+    const mariaUrl = `${"mariadb"}://${"root"}:${"mariaSecret1"}@db.internal/app`;
+    const mysql2Url = `${"mysql2"}://${"root"}:${"mysql2Sec9"}@db.internal:3306/app`;
+    const stripe = ["sk", "live", "1234567890abcdef1234"].join("_");
+    const sendgrid = ["SG", "abcdefghijklmnop1234", "zyxwvutsrqponmlk9876"].join(".");
+    const safeLines = ["redis://localhost:6379/0", "Bearer short"];
+    const { sanitizedDiff, redactedCount } = redactDiffSecrets(
+      [bearerBare, bearerLower, bearerJson, dbUrl, azureDbUrl, redisPassOnly, pgDriverUrl, mariaUrl, mysql2Url, stripe, sendgrid, ...safeLines].join("\n")
+    );
+    assert.ok(redactedCount >= 11, `expected at least 11 redactions, got ${redactedCount}`);
+    assert.ok(!sanitizedDiff.includes("toktoktok"), "Bearer tokens (bare, lowercase, & quoted) must be redacted");
+    assert.ok(!sanitizedDiff.includes("w0rdSecret"), "DB URL password containing @ and ' must be redacted");
+    assert.ok(!sanitizedDiff.includes("AzUr3Sec99"), "Azure user@server DB URL password must be redacted");
+    assert.ok(!sanitizedDiff.includes("r3d1sSecret"), "password-only Redis URL must be redacted");
+    assert.ok(!sanitizedDiff.includes("drvSecret99"), "+driver DB URL password must be redacted");
+    assert.ok(!sanitizedDiff.includes("mariaSecret1"), "mariadb URL password must be redacted");
+    assert.ok(!sanitizedDiff.includes("mysql2Sec9"), "mysql2 URL password must be redacted");
+    assert.ok(!sanitizedDiff.includes("1234567890abcdef"), "Stripe live key must be redacted");
+    assert.ok(!sanitizedDiff.includes("abcdefghijklmnop1234"), "SendGrid key must be redacted");
+    assert.ok(sanitizedDiff.includes("redis://localhost:6379/0"), "credential-free Redis URL must not be redacted");
+    assert.ok(sanitizedDiff.includes("Bearer short"), "short non-secret Bearer phrase must not be redacted");
   });
 });
