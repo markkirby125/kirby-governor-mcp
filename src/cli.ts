@@ -58,7 +58,7 @@ function applySettings(): void {
 }
 
 function defaultPath(): string {
-  return [path.dirname(process.execPath), path.join(trustedHome(), ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+  return [path.dirname(process.execPath), path.join(trustedHome(), ".local", "bin"), path.join(trustedHome(), ".bun", "bin"), path.join(trustedHome(), ".cargo", "bin"), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
 }
 
 function textOf(result: { content?: Array<{ type: string; text?: string }> }): string {

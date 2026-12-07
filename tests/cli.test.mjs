@@ -266,3 +266,21 @@ test("startup sweep removes stale judge-state tmp files and keeps fresh ones", (
   assert.equal(existsSync(stale), false);
   assert.equal(existsSync(fresh), true);
 });
+
+for (const tool of ["bun", "cargo"]) {
+  test(`default PATH finds ${tool} when settings have no path`, () => {
+    const e = makeEnv({ proof: `${tool} --version` });
+    // No path key: gov falls back to its fixed default list under the (scratch) passwd home.
+    e.writeSettings({ path: undefined });
+    const local = path.join(e.home, ".local", "bin");
+    const toolDir = path.join(e.home, tool === "bun" ? ".bun" : ".cargo", "bin");
+    mkdirSync(local, { recursive: true });
+    mkdirSync(toolDir, { recursive: true });
+    for (const j of ["zcode", "reasonix", "claude"]) writeFileSync(path.join(local, j), readFileSync(path.join(e.root, "bin", j)), { mode: 0o755 });
+    stub(toolDir, tool, "echo 1.0.0");
+    e.compile(`cli-default-${tool}`);
+    const r = e.gov(["verify", `cli-default-${tool}`]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(lastLine(r), "GOV_RESULT: PASS");
+  });
+}
