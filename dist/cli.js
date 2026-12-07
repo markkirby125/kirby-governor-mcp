@@ -143,7 +143,7 @@ async function main() {
         console.log(textOf(r));
         // Fail closed: anything without a known tag is an ERROR, never a PASS.
         const tag = r._meta?.gov_result;
-        if (tag && tag in EXIT)
+        if (tag && Object.hasOwn(EXIT, tag))
             return finish(tag, tag === "PASS" && r._meta?.same_family ? "same-family judge" : "");
         return finish("ERROR");
     }

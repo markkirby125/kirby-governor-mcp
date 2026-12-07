@@ -1158,6 +1158,7 @@ export class KirbyGovernorServer {
             }
         };
         await sweep(path.join(GOVERNOR_ROOT_DIR, "judge"), (n) => n.startsWith("payload-"));
+        await sweep(GOVERNOR_ROOT_DIR, (n) => n.startsWith("judge-state.json.") && n.endsWith(".tmp"));
         await sweep(os.tmpdir(), (n) => n.startsWith("kirby-gov-idx-"));
     }
     defineTool(name, description, shape, handler) {
