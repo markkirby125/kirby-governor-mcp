@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { z } from "zod";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 export declare const MAX_DIFF_BYTES: number;
 declare const AGENT_FAMILIES: readonly ["claude", "codex", "gemini", "zcode", "grok", "other"];
 export type AgentFamily = (typeof AGENT_FAMILIES)[number];
@@ -88,16 +89,14 @@ export interface ExecResult {
     stdoutTruncated: boolean;
     stdoutSha256: string;
 }
-/**
- * Zero-Trust Subprocess Runner: NEVER invokes /bin/sh.
- * Passes arguments strictly as an argv array, pipes payloads via stdin,
- * streams full stdout into SHA-256 before buffer caps, and enforces a hard I/O + process-group deadline.
- */
+export declare function killActiveChildren(): void;
+export declare function removeActiveTempPaths(): void;
 export declare function runCommandSafe(command: string, args: string[], options?: {
     stdinData?: string;
     timeoutMs?: number;
     cwd?: string;
     extraEnv?: Record<string, string>;
+    scrubGovernorEnv?: boolean;
 }): Promise<ExecResult>;
 /**
  * Ensures requested file paths stay strictly inside REPO_ROOT (including null-byte and ancestor symlink resolution).
@@ -144,28 +143,53 @@ export declare function classifyJudgeResult(judge: JudgeCandidate, res: ExecResu
  * so cycle 2+ judges verify previously reported issues without trusting quoted diff text.
  */
 export declare function buildPriorFindingsSection(history: ContractRecord["history"], startSentinel?: string, endSentinel?: string): string[];
+/** Whole-call wall-clock budget; the MCP default fits its 180 s client deadline, the CLI raises it through the env. */
+export declare function totalBudgetMsFromEnv(): number;
 export declare function parsePositiveMs(envName: string, fallbackMs: number, minMs?: number, maxMs?: number): number;
 export declare class JudgeCooldownTracker {
+    private readonly statePath?;
     private readonly state;
     private readonly threshold;
     private readonly cooldownMs;
-    constructor(threshold?: number, cooldownMs?: number);
+    constructor(threshold?: number, cooldownMs?: number, statePath?: string | undefined);
+    private load;
+    private persist;
     isCooledDown(judgeName: string, nowMs?: number): boolean;
     recordSuccess(judgeName: string): void;
     recordFailure(judgeName: string, nowMs?: number): void;
 }
 export declare function summarizeJudgeLogs(logsDir: string, limit?: number, filter?: string): Promise<string>;
+/** A tool result plus an optional CLI-only tag that the MCP wrapper strips before the SDK sees it. */
+export type GovResult = CallToolResult & {
+    _meta?: {
+        gov_result?: string;
+        same_family?: boolean;
+    };
+};
 export declare class KirbyGovernorServer {
     private server;
     private readonly judgeCooldown;
+    private readonly toolHandlers;
     private activeLocks;
     private lockHeartbeats;
     private indexMutex;
-    constructor();
+    /** persistJudgeState is CLI-only: MCP keeps the cooldown in memory so shared-repo test servers stay independent. */
+    constructor(options?: {
+        persistJudgeState?: boolean;
+    });
     private acquireContractLock;
     private releaseContractLock;
     private pruneOldContracts;
     private saveContractAtomically;
+    /** Sanitized contract record for the CLI `status` command. */
+    getContract(contractId: string): Promise<ContractRecord>;
+    /** Synchronous so a signal handler can run it before the process exits. */
+    releaseActiveLocksSync(): void;
+    /** Startup sweep: old contracts plus judge payloads and temp index dirs left by a killed run. */
+    sweepOrphans(): Promise<void>;
+    private defineTool;
+    /** Runs a registered tool without the MCP transport (used by the CLI). */
+    callTool(name: string, args: unknown): Promise<GovResult>;
     private loadContract;
     /**
      * Checks whether an executable exists in PATH without spawning a subprocess.
