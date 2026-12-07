@@ -42,3 +42,13 @@ Setting `KIRBY_GOVERNOR_JUDGE_CMD` replaces the whole chain with the single comm
 - `KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE` (default `"1"`): Puts `zcode` first in the [outside judge chain](#outside-judge-chain). Set to `"0"` to remove it; `reasonix` and `claude` then run in that order.
 - `KIRBY_GOVERNOR_TOTAL_TIMEOUT_MS` (default `"165000"`): Overall wall-clock budget for `runJudgeChain` so failover finishes before a 180s MCP client deadline.
 - `KIRBY_GOVERNOR_ZCODE_TIMEOUT_MS` (default `"75000"`), `KIRBY_GOVERNOR_REASONIX_TIMEOUT_MS` (default `"85000"`), `KIRBY_GOVERNOR_JUDGE_TIMEOUT_MS` (default `"75000"`): Per-judge timeout overrides in milliseconds.
+
+## gov CLI trust boundary
+
+`gov` (`dist/cli.js`) runs the same review as the MCP tool without a transport. It strips `KIRBY_GOVERNOR_*`, `GIT_*` and (for the judges it spawns) `NODE_OPTIONS`, reads fixed settings from `~/.config/kirby-governor/settings.json` (home taken from the passwd entry, not `$HOME`), and pins `PATH` from that file.
+
+It stops an agent that skips or fakes a review by accident or with a one-line env prefix. It does not stop an agent with shell access that is trying to beat it. Known limits:
+- Anything that can write `dist/`, the settings file, or a directory on the pinned `PATH` can swap in a fake judge.
+- `NODE_OPTIONS` (`--require`/`--import`) is applied by node before `gov` starts, so it cannot be stripped in-process.
+- An agent can run something other than `gov`. The gate is only as strong as the rule that requires it.
+- Concurrent runs share `.governor/judge-state.json` last-writer-wins.
