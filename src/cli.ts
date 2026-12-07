@@ -156,7 +156,7 @@ async function main(): Promise<void> {
     console.log(textOf(r));
     // Fail closed: anything without a known tag is an ERROR, never a PASS.
     const tag = r._meta?.gov_result;
-    if (tag && tag in EXIT) return finish(tag as GovResultName, tag === "PASS" && r._meta?.same_family ? "same-family judge" : "");
+    if (tag && Object.hasOwn(EXIT, tag)) return finish(tag as GovResultName, tag === "PASS" && r._meta?.same_family ? "same-family judge" : "");
     return finish("ERROR");
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));

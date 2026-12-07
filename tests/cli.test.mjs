@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, utimesSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -246,4 +246,19 @@ test("a HOME prefix cannot redirect the settings file", () => {
   const r = e.gov(["verify", "cli-home"], { extraEnv: { HOME: evil } });
   assert.equal(r.status, 1, r.stdout);
   assert.equal(lastLine(r), "GOV_RESULT: REJECT");
+});
+
+test("startup sweep removes stale judge-state tmp files and keeps fresh ones", () => {
+  const e = makeEnv();
+  const gdir = path.join(e.repo, ".governor");
+  mkdirSync(gdir, { recursive: true });
+  const stale = path.join(gdir, "judge-state.json.111.tmp");
+  const fresh = path.join(gdir, "judge-state.json.222.tmp");
+  writeFileSync(stale, "{}");
+  writeFileSync(fresh, "{}");
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(stale, old, old);
+  assert.equal(e.gov(["logs"]).status, 0);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(fresh), true);
 });
