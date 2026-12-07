@@ -132,6 +132,10 @@ test("failing proof command exits 3", () => {
   const r = e.gov(["verify", "cli-proof"]);
   assert.equal(r.status, 3);
   assert.equal(lastLine(r), "GOV_RESULT: PREGATE_FAIL");
+  const m = r.stdout.match(/Full proof output: (\S+)/);
+  assert.ok(m, "reply names the proof log");
+  assert.match(m[1], /\.governor\/logs\/proof-cli-proof-\d+\.log$/);
+  assert.match(readFileSync(m[1], "utf8"), /^exit=\d+[\s\S]*missing\.js/);
 });
 
 test("env overrides are ignored: JUDGE_CMD cannot fake a PASS, MAX_REVIEW_CYCLES stays 3", () => {

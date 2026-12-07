@@ -927,6 +927,25 @@ export class JudgeCooldownTracker {
   }
 }
 
+const MAX_PROOF_LOGS = 20;
+
+/** Saves the full (redacted) output of a failed proof run; the reply only carries a deduplicated excerpt. */
+async function saveProofLog(contractId: string, exitCode: number, stdout: string, stderr: string): Promise<string | null> {
+  try {
+    const dir = path.join(GOVERNOR_ROOT_DIR, "logs");
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, `proof-${contractId}-${Date.now()}.log`);
+    const body = redactDiffSecrets(`exit=${exitCode}\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`).sanitizedDiff;
+    await fs.writeFile(file, body, { encoding: "utf8", mode: 0o600 });
+    const old = (await fs.readdir(dir)).filter((f) => f.startsWith("proof-") && f.endsWith(".log"))
+      .sort((x, y) => Number(x.match(/(\d+)\.log$/)?.[1]) - Number(y.match(/(\d+)\.log$/)?.[1]));
+    await Promise.all(old.slice(0, Math.max(0, old.length - MAX_PROOF_LOGS)).map((f) => fs.unlink(path.join(dir, f)).catch(() => {})));
+    return file;
+  } catch {
+    return null; // Diagnostic only; never fail the review for it.
+  }
+}
+
 export async function summarizeJudgeLogs(logsDir: string, limit = 10, filter?: string): Promise<string> {
   const safeLimit = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.floor(limit))) : 10;
   let entries: string[];
@@ -1967,6 +1986,7 @@ export class KirbyGovernorServer {
               contract.status = "ESCALATED";
             }
             await this.saveContractAtomically(contract);
+            const proofLog = await saveProofLog(contract_id, proofRes.exitCode, proofRes.stdout, proofRes.stderr);
             return {
               _meta: { gov_result: contract.status === "ESCALATED" ? "ESCALATE" : "PREGATE_FAIL" },
               content: [
@@ -1976,6 +1996,7 @@ export class KirbyGovernorServer {
                     `VERDICT: REJECT (DETERMINISTIC PRE-GATE FAILED — Strike ${contract.pregate_failure_count}/${MAX_PREGATE_FAILURES}).`,
                     `Your empirical proof command ('${contract.empirical_gate.proof_command}') exited with code ${proofRes.exitCode}.`,
                     `Fix the failing tests before invoking the external LLM judge:\n\n${deduplicateStackFrames(proofRes.stderr || proofRes.stdout)}`,
+                    ...(proofLog ? [`Full proof output: ${proofLog}`] : []),
                     contract.status === "ESCALATED"
                       ? `\nESCALATE_TO_HUMAN: Maximum deterministic pre-gate failures (${MAX_PREGATE_FAILURES}) reached.`
                       : ""
