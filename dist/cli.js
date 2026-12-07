@@ -51,7 +51,7 @@ function applySettings() {
     process.env.PATH = pinned;
 }
 function defaultPath() {
-    return [path.dirname(process.execPath), path.join(trustedHome(), ".local", "bin"), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+    return [path.dirname(process.execPath), path.join(trustedHome(), ".local", "bin"), path.join(trustedHome(), ".bun", "bin"), path.join(trustedHome(), ".cargo", "bin"), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
 }
 function textOf(result) {
     return (result.content ?? []).map((c) => c.text ?? "").join("\n");
