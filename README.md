@@ -13,6 +13,23 @@ Copy and paste this into any AI coding app (Cursor, Windsurf, Claude Code, Grok,
 4. Confirm when installation is complete.
 ```
 
+## Running the governor: `gov` CLI (primary since 2026-12-07)
+
+The governor now runs as a plain command, `gov` (`~/.local/bin/gov` -> `dist/cli.js`), with no MCP transport. The MCP server (`dist/server.js`) is kept as a legacy entry point and is no longer registered in Claude Code or reasonix; the sections below describe both, since they share one code path.
+
+```
+gov contract <id> --file <json|->   # lock a contract in <repo>/.governor/contracts/
+gov verify <id> [--family claude]   # proof pre-gate, then the judge chain
+gov status <id>
+gov logs [n]
+```
+
+- The last output line is `GOV_RESULT: PASS|REJECT|ESCALATE|PREGATE_FAIL|JUDGE_UNAVAILABLE|ERROR`, with exit codes 0, 1, 2, 3, 4, 5. Only `GOV_RESULT: PASS` is a pass; `PASS (same-family judge)` also passes but names the weaker case. Output with no `GOV_RESULT:` line, or a killed run, is a failure.
+- `gov verify` can run for several minutes (zcode, reasonix and claude run in turn): run it in the background or with a 600 s Bash timeout.
+- Judge order is zcode (flash model), reasonix, claude. The cooldown is saved in `.governor/judge-state.json`. Timeouts, the zcode payload cap, the model flag and the pinned `PATH` come from `~/.config/kirby-governor/settings.json`; the defaults differ from the MCP values below.
+- A failed proof run saves its full output to `.governor/logs/proof-<contractId>-<timestamp>.log` (newest 20 kept).
+- Rolling back to MCP: see the `gov-cli-cutover-2026-12-07` tag and TASK-2 in `backlog/`.
+
 ## Tools Exposed
 
 1. **`compile_execution_contract`**: Locks an outcome-anchored contract (Altitude + 4-Part Depth + Empirical Proof Command + `base_sha`) to `.governor/contracts/<id>.json` with circuit-breaker immutability protection.
