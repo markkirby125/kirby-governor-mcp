@@ -1508,6 +1508,39 @@ describe("markdown-tolerant verdict parsing, proof allowlist, and range-crew sen
     assert.equal(isPassingVerdict("-\u00a0BLOCKING ISSUE: [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
   });
 
+  test("allows explicit BLOCKING ISSUE: none placeholders with VERDICT: PASS while staying fail-closed on real defects", () => {
+    for (const placeholder of [
+      "BLOCKING ISSUE: none.",
+      "BLOCKING ISSUE: none",
+      "**BLOCKING ISSUE:** None.",
+      "- BLOCKING ISSUE: N/A",
+      "BLOCKING ISSUE: None found.",
+      "BLOCKING ISSUE: 0",
+      "BLOCKING ISSUE: 0 blocking issues.",
+      "BLOCKING ISSUE: zero.",
+      "BLOCKING ISSUE: zero blocking issues.",
+      "BLOCKING ISSUE: not applicable.",
+      "BLOCKING ISSUE: no blockers.",
+      "BLOCKING ISSUE: no blocking issues found.",
+      "1. **BLOCKING ISSUE:** `none`."
+    ]) {
+      assert.equal(isPassingVerdict(`Audit summary.\n\n${placeholder}\n\nVERDICT: PASS`), true, placeholder);
+    }
+
+    // Fail-closed cases: empty headings, sentences starting with 'none', mixed lines, or REJECT verdict
+    assert.equal(isPassingVerdict("BLOCKING ISSUE:\n- [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE:   \nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: none of the auth checks run\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: none - except [a.ts:1] missing guard\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: 0 tests verify error handling\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: none.\nBLOCKING ISSUE: [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: none.\nVERDICT: REJECT"), false);
+    assert.equal(isPassingVerdict("Looks ok.\u2028BLOCKING ISSUE: [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("Looks ok.\u2029BLOCKING ISSUE: [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("Looks ok.\rBLOCKING ISSUE: [a.ts:1] - [FAILURE] boom\nVERDICT: PASS"), false);
+    assert.equal(isPassingVerdict("BLOCKING ISSUE: none.\r\nVERDICT: PASS"), true);
+  });
+
   test("classifyJudgeResult accepts markdown-formatted VERDICT on non-zero exit", () => {
     const judge = { family: "reasonix", name: "reasonix-cli", cmd: "reasonix", args: [], deliver: "stdin", sameFamilyFallback: false };
     const res = { exitCode: 1, stdout: "Audit complete.\n**VERDICT:** PASS", stderr: "", stdoutTruncated: false, stdoutSha256: "" };
