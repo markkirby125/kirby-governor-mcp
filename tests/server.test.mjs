@@ -790,14 +790,22 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     return dir;
   };
 
-  const runFailover = async (pathDirs, timeoutMs) => {
-    process.env.PATH = [...pathDirs, "/usr/bin", "/bin"].join(path.delimiter);
-    const server = new KirbyGovernorServer();
-    const chain = await server.selectOutsideJudgeChain("claude");
-    // Pin every judge to the test timeout: zcode's production override (300 s) would otherwise win.
-    for (const judge of chain) judge.timeoutMs = timeoutMs;
-    const result = await server.runJudgeChain(chain, "PAYLOAD-FAILOVER", timeoutMs);
-    return { chain, result };
+  const runFailover = async (pathDirs, timeoutMs, { enableZcode = false } = {}) => {
+    const prevZcode = process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+    if (enableZcode) process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = "1";
+    else delete process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+    try {
+      process.env.PATH = [...pathDirs, "/usr/bin", "/bin"].join(path.delimiter);
+      const server = new KirbyGovernorServer();
+      const chain = await server.selectOutsideJudgeChain("claude");
+      // Pin every judge to the test timeout: zcode's production override (300 s) would otherwise win.
+      for (const judge of chain) judge.timeoutMs = timeoutMs;
+      const result = await server.runJudgeChain(chain, "PAYLOAD-FAILOVER", timeoutMs);
+      return { chain, result };
+    } finally {
+      if (prevZcode === undefined) delete process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+      else process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = prevZcode;
+    }
   };
 
   const judgeDirPath = async () =>
@@ -830,8 +838,8 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     await fs.rm(failoverRoot, { recursive: true, force: true });
   });
 
-  test("11. judge failover falls through to reasonix when zcode returns empty output", async () => {
-    const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000);
+  test("11. judge failover falls through to reasonix when opt-in zcode returns empty output", async () => {
+    const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000, { enableZcode: true });
     assert.equal(chain[0].name, "zcode-cli");
     assert.equal(result.judge?.name, "reasonix-cli");
     assert.match(result.res?.stdout ?? "", /REASONIX_JUDGE:PAYLOAD-FAILOVER/);
@@ -840,9 +848,9 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     assert.deepEqual(await leftoverPayloads(), []);
   });
 
-  test("12. judge failover falls through to reasonix when zcode times out", async () => {
+  test("12. judge failover falls through to reasonix when opt-in zcode times out", async () => {
     const started = Date.now();
-    const { chain, result } = await runFailover([zcodeHangDir, reasonixDir], 1_000);
+    const { chain, result } = await runFailover([zcodeHangDir, reasonixDir], 1_000, { enableZcode: true });
     assert.equal(chain[0].name, "zcode-cli");
     assert.equal(result.judge?.name, "reasonix-cli");
     assert.match(result.res?.stdout ?? "", /REASONIX_JUDGE:PAYLOAD-FAILOVER/);
@@ -859,25 +867,21 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     assert.deepEqual(result.attempts, []);
   });
 
-  test("14. judge failover excludes zcode when KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE=0 even if zcode is on PATH", async () => {
-    process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = "0";
-    try {
-      const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000);
-      assert.equal(chain.some((candidate) => candidate.name === "zcode-cli"), false);
-      assert.equal(result.judge?.name, "reasonix-cli");
-      assert.deepEqual(result.attempts, []);
-    } finally {
-      delete process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
-    }
+  test("14. judge chain excludes zcode by default when KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE is unset", async () => {
+    const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000);
+    assert.equal(chain.some((candidate) => candidate.name === "zcode-cli"), false);
+    assert.equal(chain[0].name, "reasonix-cli");
+    assert.equal(result.judge?.name, "reasonix-cli");
+    assert.deepEqual(result.attempts, []);
   });
 
-  test("15. judge failover falls through to reasonix when the zcode payload cannot be written", async () => {
+  test("15. judge failover falls through to reasonix when the opt-in zcode payload cannot be written", async () => {
     // A regular file where .governor should be makes the payload directory mkdir fail.
     const governorDir = path.join(await fs.realpath(process.env.KIRBY_GOVERNOR_REPO_ROOT), ".governor");
     await fs.rm(governorDir, { recursive: true, force: true });
     await fs.writeFile(governorDir, "blocks payload directory", "utf8");
     try {
-      const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000);
+      const { chain, result } = await runFailover([zcodeEmptyDir, reasonixDir], 5_000, { enableZcode: true });
       assert.equal(chain[0].name, "zcode-cli");
       assert.equal(result.judge?.name, "reasonix-cli");
       assert.match(result.res?.stdout ?? "", /REASONIX_JUDGE:PAYLOAD-FAILOVER/);
@@ -888,9 +892,9 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     }
   });
 
-  test("16. judge failover treats a timed-out judge as failed even when it printed partial output", async () => {
+  test("16. judge failover treats a timed-out opt-in zcode judge as failed even when it printed partial output", async () => {
     const zcodePartialDir = await writeStub(path.join(failoverRoot, "zcode-partial"), "zcode", 'echo "PARTIAL VERDICT: PASS"\nsleep 30');
-    const { chain, result } = await runFailover([zcodePartialDir, reasonixDir], 1_000);
+    const { chain, result } = await runFailover([zcodePartialDir, reasonixDir], 1_000, { enableZcode: true });
     assert.equal(chain[0].name, "zcode-cli");
     assert.equal(result.judge?.name, "reasonix-cli");
     assert.match(result.res?.stdout ?? "", /REASONIX_JUDGE:PAYLOAD-FAILOVER/);
@@ -898,7 +902,7 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     assert.deepEqual(await leftoverPayloads(), []);
   });
 
-  test("17. judge failover still falls through to reasonix when the zcode payload cannot be removed", { skip: process.getuid?.() === 0 && "root ignores chmod, so the payload cannot be made undeletable" }, async () => {
+  test("17. judge failover still falls through to reasonix when the opt-in zcode payload cannot be removed", { skip: process.getuid?.() === 0 && "root ignores chmod, so the payload cannot be made undeletable" }, async () => {
     // The stub locks its own payload directory, so the cleanup rm in runJudgeChain fails with EACCES.
     const undeletableDir = await writeStub(
       path.join(failoverRoot, "zcode-undeletable"),
@@ -907,7 +911,7 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     );
     const judgeDir = await judgeDirPath();
     try {
-      const { chain, result } = await runFailover([undeletableDir, reasonixDir], 5_000);
+      const { chain, result } = await runFailover([undeletableDir, reasonixDir], 5_000, { enableZcode: true });
       assert.equal(chain[0].name, "zcode-cli");
       assert.equal(result.judge?.name, "reasonix-cli");
       assert.match(result.res?.stdout ?? "", /REASONIX_JUDGE:PAYLOAD-FAILOVER/);
@@ -921,19 +925,41 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     }
   });
 
-  test("18. judge failover skips zcode for a payload above the 120 KB cap without running it, and records the skip", async () => {
+  test("18. judge failover skips opt-in zcode for a payload above the 120 KB cap without running it, and records the skip", async () => {
     // zcode-hang would take the full 5 s timeout if it ran; the skip must keep it from running at all.
-    process.env.PATH = [zcodeHangDir, reasonixDir, "/usr/bin", "/bin"].join(path.delimiter);
+    process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = "1";
+    try {
+      process.env.PATH = [zcodeHangDir, reasonixDir, "/usr/bin", "/bin"].join(path.delimiter);
+      const server = new KirbyGovernorServer();
+      const chain = await server.selectOutsideJudgeChain("claude");
+      for (const judge of chain) judge.timeoutMs = 5_000;
+      const payload = "PAYLOAD-LARGE " + "x".repeat(120_001);
+      const started = Date.now();
+      const result = await server.runJudgeChain(chain, payload, 5_000);
+      assert.equal(result.judge?.name, "reasonix-cli");
+      assert.match(result.skipped[0], /zcode-cli skipped: payload \d+ bytes exceeds 120000/);
+      assert.deepEqual(result.attempts, []);
+      assert.ok(Date.now() - started < 4_000, "zcode must not run for an oversized payload");
+    } finally {
+      delete process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE;
+    }
+  });
+
+  test("19. selectOutsideJudgeChain wraps reasonix via with-deepseek only when both binaries exist on PATH", async () => {
+    const wrapperDir = await writeStub(path.join(failoverRoot, "wrapper"), "with-deepseek", 'printf "WRAPPED:"\nexec "$@"');
+    const claudeDir = await writeStub(path.join(failoverRoot, "claude"), "claude", 'echo "VERDICT: PASS"');
+    const { chain, result } = await runFailover([wrapperDir, reasonixDir], 5_000);
+    assert.equal(chain[0].name, "reasonix-cli");
+    assert.equal(chain[0].cmd, "with-deepseek");
+    assert.equal(chain[0].args[0], "reasonix");
+    assert.match(result.res?.stdout ?? "", /WRAPPED:REASONIX_JUDGE:PAYLOAD-FAILOVER/);
+
+    // When only with-deepseek exists (no reasonix), reasonix-cli must not be falsely selected.
+    process.env.PATH = [wrapperDir, claudeDir, "/usr/bin", "/bin"].join(path.delimiter);
     const server = new KirbyGovernorServer();
-    const chain = await server.selectOutsideJudgeChain("claude");
-    for (const judge of chain) judge.timeoutMs = 5_000;
-    const payload = "PAYLOAD-LARGE " + "x".repeat(120_001);
-    const started = Date.now();
-    const result = await server.runJudgeChain(chain, payload, 5_000);
-    assert.equal(result.judge?.name, "reasonix-cli");
-    assert.match(result.skipped[0], /zcode-cli skipped: payload \d+ bytes exceeds 120000/);
-    assert.deepEqual(result.attempts, []);
-    assert.ok(Date.now() - started < 4_000, "zcode must not run for an oversized payload");
+    const noReasonixChain = await server.selectOutsideJudgeChain("gemini");
+    assert.equal(noReasonixChain.some((candidate) => candidate.name === "reasonix-cli"), false);
+    assert.deepEqual(noReasonixChain.map((c) => c.name), ["claude-cli"]);
   });
 });
 

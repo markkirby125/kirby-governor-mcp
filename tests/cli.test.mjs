@@ -150,15 +150,32 @@ test("env overrides are ignored: JUDGE_CMD cannot fake a PASS, MAX_REVIEW_CYCLES
   assert.equal(third.status, 2, "third reject must escalate even with MAX_REVIEW_CYCLES=10");
 });
 
-test("zcode gets --model and --attach; settings file overrides the model", () => {
+test("reasonix is Judge #1 by default (zcode skipped) and with-deepseek wraps it when on PATH", () => {
   const e = makeEnv();
+  e.compile("cli-default-reasonix");
+  const r = e.gov(["verify", "cli-default-reasonix"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(e.calls("zcode"), 0, "zcode must not run by default");
+  assert.equal(e.calls("reasonix"), 1, "reasonix must be Judge #1 by default");
+
+  const wrapLog = path.join(e.root, "with-deepseek.calls");
+  stub(e.root + "/bin", "with-deepseek", `echo "$@" >> "${wrapLog}"\nexec "$@"`);
+  e.compile("cli-wrapped-reasonix");
+  const r2 = e.gov(["verify", "cli-wrapped-reasonix"]);
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.match(readFileSync(wrapLog, "utf8"), /^reasonix -p --model deepseek-flash --output-format text/m);
+});
+
+test("opt-in zcode gets --model and --attach; settings file overrides the model", () => {
+  const e = makeEnv();
+  e.writeSettings({ enable_zcode_judge: true });
   e.compile("cli-model");
   e.gov(["verify", "cli-model"]);
   const first = readFileSync(path.join(e.root, "zcode.calls"), "utf8");
   assert.match(first, /--model account:zai-individual-coding-plan\/GLM-5\.3-Flash/);
   assert.match(first, /--attach/);
 
-  e.writeSettings({ zcode_model: "m-x" });
+  e.writeSettings({ enable_zcode_judge: true, zcode_model: "m-x" });
   e.compile("cli-model2");
   e.gov(["verify", "cli-model2"]);
   assert.match(readFileSync(path.join(e.root, "zcode.calls"), "utf8"), /--model m-x/);
@@ -166,26 +183,28 @@ test("zcode gets --model and --attach; settings file overrides the model", () =>
 
 test("cooldown persists across invocations", () => {
   const e = makeEnv();
-  e.verdict("zcode", "FAIL");
+  e.verdict("reasonix", "FAIL");
+  e.verdict("claude", "PASS");
   for (const id of ["cd-one", "cd-two", "cd-three"]) {
     e.compile(id);
     const r = e.gov(["verify", id]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
   }
-  assert.equal(e.calls("zcode"), 2, "zcode is skipped on the third run");
+  assert.equal(e.calls("zcode"), 0, "zcode must stay disabled by default");
+  assert.equal(e.calls("reasonix"), 2, "reasonix is skipped on the third run");
   assert.ok(existsSync(path.join(e.repo, ".governor", "judge-state.json")));
 });
 
 test("SIGTERM kills the judge group and leaves no temp files, lock, or strike", async () => {
   const e = makeEnv();
-  const pidFile = path.join(e.root, "zcode.pid");
-  stub(e.root + "/bin", "zcode", `echo $$ > "${pidFile}"\nsleep 60 &\nwait`);
+  const pidFile = path.join(e.root, "reasonix.pid");
+  stub(e.root + "/bin", "reasonix", `echo $$ > "${pidFile}"\nsleep 60 &\nwait`);
   e.compile("cli-kill");
   const child = spawn(process.execPath, [CLI, "verify", "cli-kill"], { cwd: e.repo, env: e.env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   for (let i = 0; i < 100 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 100));
-  assert.ok(existsSync(pidFile), "zcode stub never started");
+  assert.ok(existsSync(pidFile), "reasonix stub never started");
   const pid = Number(readFileSync(pidFile, "utf8"));
   child.kill("SIGTERM");
   const code = await new Promise((r) => child.on("close", r));

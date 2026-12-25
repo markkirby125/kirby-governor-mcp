@@ -43,7 +43,7 @@ function applySettings() {
         const ok = typeof v === def.type && (def.type === "string" ? v.length > 0 : Number.isFinite(v));
         process.env[def.env] = String(ok ? v : def.fallback);
     }
-    process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = "1";
+    process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE = user.enable_zcode_judge === true ? "1" : "0";
     process.env.HOME = trustedHome();
     // Pin PATH so a `PATH=/tmp/shims:$PATH gov verify` prefix cannot swap in a fake judge or git.
     // shortcut: the pinned dirs are still user-writable; real isolation needs OS permissions.

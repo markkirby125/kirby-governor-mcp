@@ -1273,9 +1273,9 @@ export class KirbyGovernorServer {
         return false;
     }
     /**
-     * Builds the ordered judge chain: zcode first, reasonix (deepseek-flash) as failover, then claude.
+     * Builds the ordered judge chain: reasonix (deepseek-flash, wrapped via with-deepseek when available) first, then claude.
      * Candidates from a DIFFERENT model family than the primary agent come before same-family ones [08:01].
-     * Reversible switch: set KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE=0 to exclude zcode-cli.
+     * Opt-in switch: set KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE=1 to prepend zcode-cli.
      */
     async selectOutsideJudgeChain(primaryFamily) {
         const customCmdRaw = process.env.KIRBY_GOVERNOR_JUDGE_CMD?.trim();
@@ -1302,8 +1302,9 @@ export class KirbyGovernorServer {
         const zcodeTimeoutMs = parsePositiveMs("KIRBY_GOVERNOR_ZCODE_TIMEOUT_MS", 75_000);
         const reasonixTimeoutMs = parsePositiveMs("KIRBY_GOVERNOR_REASONIX_TIMEOUT_MS", 85_000);
         const defaultJudgeTimeoutMs = parsePositiveMs("KIRBY_GOVERNOR_JUDGE_TIMEOUT_MS", 75_000);
+        const useWithDeepseek = this.findBinaryInPath("with-deepseek") && this.findBinaryInPath("reasonix");
         const candidates = [
-            ...(process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE !== "0"
+            ...(process.env.KIRBY_GOVERNOR_ENABLE_ZCODE_JUDGE === "1"
                 ? [
                     {
                         family: "zcode",
@@ -1318,8 +1319,10 @@ export class KirbyGovernorServer {
             {
                 family: "deepseek",
                 name: "reasonix-cli",
-                cmd: "reasonix",
-                args: ["-p", "--model", "deepseek-flash", "--output-format", "text"],
+                cmd: useWithDeepseek ? "with-deepseek" : "reasonix",
+                args: useWithDeepseek
+                    ? ["reasonix", "-p", "--model", "deepseek-flash", "--output-format", "text"]
+                    : ["-p", "--model", "deepseek-flash", "--output-format", "text"],
                 deliver: "stdin",
                 timeoutMs: reasonixTimeoutMs
             },
@@ -1336,7 +1339,7 @@ export class KirbyGovernorServer {
             }
         }
         if (available.length === 0) {
-            throw new Error("No supported external judge CLI (zcode, reasonix, claude) found in PATH.");
+            throw new Error("No supported external judge CLI (reasonix, claude, or opt-in zcode) found in PATH.");
         }
         return available;
     }
