@@ -955,11 +955,16 @@ describe("judge failover falls through to reasonix", { skip: process.platform ==
     assert.match(result.res?.stdout ?? "", /WRAPPED:REASONIX_JUDGE:PAYLOAD-FAILOVER/);
 
     // When only with-deepseek exists (no reasonix), reasonix-cli must not be falsely selected.
-    process.env.PATH = [wrapperDir, claudeDir, "/usr/bin", "/bin"].join(path.delimiter);
-    const server = new KirbyGovernorServer();
-    const noReasonixChain = await server.selectOutsideJudgeChain("gemini");
-    assert.equal(noReasonixChain.some((candidate) => candidate.name === "reasonix-cli"), false);
-    assert.deepEqual(noReasonixChain.map((c) => c.name), ["claude-cli"]);
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = [wrapperDir, claudeDir].join(path.delimiter);
+      const server = new KirbyGovernorServer();
+      const noReasonixChain = await server.selectOutsideJudgeChain("gemini");
+      assert.equal(noReasonixChain.some((candidate) => candidate.name === "reasonix-cli"), false);
+      assert.deepEqual(noReasonixChain.map((c) => c.name), ["claude-cli"]);
+    } finally {
+      process.env.PATH = prevPath;
+    }
   });
 });
 
@@ -1136,7 +1141,7 @@ describe("judge failover through the verify handler", { skip: process.platform =
         empirical_gate: { proof_command: "node -v" }
       }
     });
-    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2; // changed\n", "utf8");
 
     const res = await client.callTool({ name: "verify_adversarial_diff", arguments: { contract_id: "chain-v1", primary_agent_family: "claude" } });
     assert.match(res.content[0].text, /OUTSIDE JUDGE: claude-cli/);
@@ -1207,7 +1212,7 @@ describe("client timeout while every judge fails", { skip: process.platform === 
         empirical_gate: { proof_command: "node -v" }
       }
     });
-    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2; // changed\n", "utf8");
 
     await assert.rejects(
       client.callTool({ name: "verify_adversarial_diff", arguments: { contract_id: "timeout-v1", primary_agent_family: "claude" } }, undefined, { timeout: 300 }),
@@ -1283,7 +1288,7 @@ describe("contract lock while a verify call is running", { skip: process.platfor
         empirical_gate: { proof_command: "node -v" }
       }
     });
-    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2; // changed\n", "utf8");
 
     const lockPath = path.join(repo, ".governor", "contracts", "lock-v1.lock");
     const running = client.callTool({ name: "verify_adversarial_diff", arguments: { contract_id: "lock-v1", primary_agent_family: "claude" } });
@@ -1359,7 +1364,7 @@ describe("judge dump logs and total timeout budget", () => {
         empirical_gate: { proof_command: "node -v" }
       }
     });
-    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+    await fs.writeFile(path.join(repo, "app.ts"), "export const v = 2; // changed\n", "utf8");
 
     const started = Date.now();
     const callPromise = client.callTool({
